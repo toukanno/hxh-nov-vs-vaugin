@@ -8,6 +8,18 @@ const stateValue = document.querySelector("#stateValue");
 const overlay = document.querySelector("#overlay");
 const overlayMessage = document.querySelector("#overlayMessage");
 const startButton = document.querySelector("#startButton");
+const nenValue = document.querySelector("#nenValue");
+const lvValue = document.querySelector("#lvValue");
+const overlayHint = document.querySelector("#overlayHint");
+const logList = document.querySelector("#logList");
+
+const MAX_NEN = 9;
+const SCREAM_COST = 3;
+const SCREAM_RADIUS = 190;
+const TELEPORT_DISTANCE = 170;
+const TELEPORT_COOLDOWN = 3;
+const KILLS_PER_LEVEL = 3;
+const MAX_LOG_LINES = 8;
 
 const world = {
   width: canvas.width,
@@ -42,6 +54,10 @@ function createPlayer() {
     dashCooldown: 0,
     dashTime: 0,
     invulnTime: 0,
+    teleportCooldown: 0,
+    nen: 0,
+    level: 1,
+    kills: 0,
   };
 }
 
@@ -89,8 +105,38 @@ function resetGame() {
   updateHud("戦闘中");
 }
 
+function addLog(text, kind = "") {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (kind) {
+    li.className = kind;
+  }
+  logList.prepend(li);
+  while (logList.children.length > MAX_LOG_LINES) {
+    logList.lastElementChild.remove();
+  }
+}
+
+// 撃破1体ごとに念が1たまり、3体ごとにレベルが上がって攻撃力が伸びる。
+function registerKill() {
+  player.kills += 1;
+  player.nen = Math.min(MAX_NEN, player.nen + 1);
+
+  const level = 1 + Math.floor(player.kills / KILLS_PER_LEVEL);
+  if (level > player.level) {
+    player.level = level;
+    addLog(`Lv${level} に上がった。攻撃力アップ。`, "good");
+  }
+}
+
+function damageMultiplier() {
+  return 1 + (player.level - 1) * 0.12;
+}
+
 function updateHud(stateLabel) {
   hpValue.textContent = Math.max(0, player?.hp ?? 0).toFixed(0);
+  nenValue.textContent = `${player?.nen ?? 0}`;
+  lvValue.textContent = `${player?.level ?? 1}`;
   enemiesValue.textContent = `${enemies?.length ?? 0}`;
   timeValue.textContent = `${elapsed.toFixed(1)}s`;
   stateValue.textContent = stateLabel;
@@ -164,10 +210,14 @@ function performAttack() {
       return true;
     }
 
-    e.hp -= rand(23, 35);
+    e.hp -= rand(23, 35) * damageMultiplier();
     hits += 1;
     attackEvents.push({ x: e.x, y: e.y, ttl: 0.16, type: "hit" });
-    return e.hp > 0;
+    if (e.hp <= 0) {
+      registerKill();
+      return false;
+    }
+    return true;
   });
 
   attackEvents.push({
@@ -186,6 +236,56 @@ function triggerDash() {
   player.dashCooldown = 2.1;
   player.dashTime = 0.25;
   player.invulnTime = 0.18;
+}
+
+// 4次元マンション: 向いている方向へ瞬間移動する。
+function triggerTeleport() {
+  if (!running || player.teleportCooldown > 0) {
+    return;
+  }
+
+  attackEvents.push({ x: player.x, y: player.y, ttl: 0.3, type: "teleport" });
+  player.x += player.facingX * TELEPORT_DISTANCE;
+  player.y += player.facingY * TELEPORT_DISTANCE;
+  clampEntity(player);
+  player.teleportCooldown = TELEPORT_COOLDOWN;
+  player.invulnTime = Math.max(player.invulnTime, 0.3);
+  attackEvents.push({ x: player.x, y: player.y, ttl: 0.3, type: "teleport" });
+  addLog("4次元マンションで瞬間移動した。");
+}
+
+// スクリーム: 念を3消費して周囲の敵をまとめて攻撃する。
+function triggerScream() {
+  if (!running) {
+    return;
+  }
+
+  if (player.nen < SCREAM_COST) {
+    addLog(`念が足りない（スクリームには ${SCREAM_COST} 必要）。`, "danger");
+    return;
+  }
+
+  player.nen -= SCREAM_COST;
+  let defeated = 0;
+
+  enemies = enemies.filter((e) => {
+    const dist = Math.hypot(e.x - player.x, e.y - player.y);
+    if (dist > SCREAM_RADIUS + e.r) {
+      return true;
+    }
+
+    e.hp -= rand(60, 80) * damageMultiplier();
+    attackEvents.push({ x: e.x, y: e.y, ttl: 0.16, type: "hit" });
+    if (e.hp <= 0) {
+      defeated += 1;
+      registerKill();
+      return false;
+    }
+    return true;
+  });
+
+  attackEvents.push({ x: player.x, y: player.y, ttl: 0.35, type: "scream" });
+  addLog(`スクリーム発動。${defeated}体を倒した。`, "important");
 }
 
 function updateEnemies(dt) {
@@ -225,6 +325,7 @@ function updateTimers(dt) {
   player.dashCooldown = Math.max(0, player.dashCooldown - dt);
   player.dashTime = Math.max(0, player.dashTime - dt);
   player.invulnTime = Math.max(0, player.invulnTime - dt);
+  player.teleportCooldown = Math.max(0, player.teleportCooldown - dt);
 
   attackEvents = attackEvents.filter((v) => {
     v.ttl -= dt;
@@ -310,6 +411,10 @@ function render() {
       drawRing(ev.x, ev.y, 22 * (ev.ttl / 0.16), "#fff1a6", ev.ttl / 0.16);
     } else if (ev.type === "player-hit") {
       drawRing(ev.x, ev.y, 26 * (ev.ttl / 0.16), "#ff5f75", ev.ttl / 0.16);
+    } else if (ev.type === "teleport") {
+      drawRing(ev.x, ev.y, 34 * (ev.ttl / 0.3), "#b99bff", ev.ttl / 0.3);
+    } else if (ev.type === "scream") {
+      drawRing(ev.x, ev.y, SCREAM_RADIUS * (1 - ev.ttl / 0.35), "#b99bff", ev.ttl / 0.35);
     } else if (ev.type === "slash-hit") {
       drawRing(ev.x, ev.y, 30 * (ev.ttl / 0.1), "#94ff8a", ev.ttl / 0.1);
     } else {
@@ -357,6 +462,8 @@ function finishGame(win) {
   overlayMessage.textContent = win
     ? `勝利！ ${elapsed.toFixed(1)}秒で制圧した！`
     : "敗北… 体勢を立て直して再挑戦しよう。";
+  startButton.textContent = "▶ もう一度挑む";
+  addLog(win ? `勝利。${elapsed.toFixed(1)}秒で制圧した。` : "敗北した。", win ? "good" : "danger");
   overlay.classList.remove("hidden");
   render();
 }
@@ -364,6 +471,8 @@ function finishGame(win) {
 function startGame() {
   resetGame();
   running = true;
+  logList.replaceChildren();
+  addLog("戦闘開始。敵は12体。", "important");
   overlay.classList.add("hidden");
   render();
   rafId = requestAnimationFrame(frame);
@@ -384,6 +493,20 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Shift") {
     triggerDash();
   }
+
+  // 長押しのキーリピートで連発しないようにする
+  if (event.repeat) {
+    return;
+  }
+
+  if (key === "q") {
+    triggerTeleport();
+  } else if (key === "e") {
+    triggerScream();
+  } else if (event.key === "Enter" && !running) {
+    event.preventDefault();
+    startGame();
+  }
 });
 
 window.addEventListener("keyup", (event) => {
@@ -395,6 +518,7 @@ startButton.addEventListener("click", () => {
   startGame();
 });
 
+overlayHint.textContent = "Enter キーでも開始できます。";
 resetGame();
 render();
 updateHud("待機中");
